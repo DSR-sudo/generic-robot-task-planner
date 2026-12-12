@@ -50,12 +50,16 @@ bool SimExecutor::submit(
     return false;
   }
   const auto existing = records_.find(intent.action_id);
-  if (existing != records_.end()) {
-    active_action_id_ = intent.action_id;
-    active_intent_ = intent;
+  if (existing != records_.end() && existing->second.intent.mission_id == intent.mission_id) {
+    const auto &previous = existing->second.intent;
+    if (previous.capability != intent.capability || previous.parameters != intent.parameters) {
+      reason = "conflicting action id: " + intent.action_id;
+      return false;
+    }
+    // An idempotent retry must not reactivate a completed action.
     return true;
   }
-  if (!active_action_id_.empty() && active_action_id_ != intent.action_id) {
+  if (!active_action_id_.empty()) {
     reason = "another action is already active: " + active_action_id_;
     return false;
   }
@@ -64,7 +68,7 @@ bool SimExecutor::submit(
   record.feedback = {intent.action_id, intent.capability, mission_core::ActionStatus::accepted,
     0.0, {}, now_s};
   record.started_at_s = now_s;
-  records_.emplace(intent.action_id, record);
+  records_.insert_or_assign(intent.action_id, record);
   active_action_id_ = intent.action_id;
   active_intent_ = intent;
   return true;

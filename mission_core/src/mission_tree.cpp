@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -302,6 +303,19 @@ struct MissionTree::Impl
     std::string payload_;
   };
 
+  void reserve_action_ids(const XMLElement & element)
+  {
+    if (std::string(element.Name()) == "ExecuteAction" && element.Attribute("id")) {
+      const auto id = required_attribute(element, "id");
+      if (!action_ids_.insert(id).second) {
+        throw std::runtime_error("duplicate ExecuteAction id: " + id);
+      }
+    }
+    for (auto * child = element.FirstChildElement(); child; child = child->NextSiblingElement()) {
+      reserve_action_ids(*child);
+    }
+  }
+
   std::unique_ptr<Node> parse_node(const XMLElement & element, const std::string & path)
   {
     const std::string tag = element.Name() == nullptr ? std::string{} : element.Name();
@@ -344,7 +358,14 @@ struct MissionTree::Impl
     if (tag == "ExecuteAction") {
       const std::string capability = required_attribute(element, "capability");
       declared_capabilities_.push_back(capability);
-      const std::string action_id = attribute(element, "id", node_name);
+      auto action_id = attribute(element, "id");
+      if (action_id.empty()) {
+        const auto base = node_name.empty() ? tag : node_name;
+        action_id = base;
+        while (!action_ids_.insert(action_id).second) {
+          action_id = base + "_" + std::to_string(++generated_id_);
+        }
+      }
       std::map<std::string, std::string> parameters;
       for (const auto * item = element.FirstAttribute(); item; item = item->Next()) {
         const std::string key = item->Name();
@@ -394,10 +415,14 @@ struct MissionTree::Impl
     if (first_node == nullptr || first_node->NextSiblingElement() != nullptr) {
       throw std::runtime_error("BehaviorTree must contain exactly one root node");
     }
+    // Later explicit IDs take precedence over generated IDs anywhere in this tree.
+    reserve_action_ids(*first_node);
     root_node_ = parse_node(*first_node, requested_tree);
   }
 
   std::string mission_id_;
+  std::set<std::string> action_ids_;
+  std::size_t generated_id_{0};
   std::unique_ptr<Node> root_node_;
   std::vector<std::string> declared_capabilities_;
   MissionRuntime runtime_{};
