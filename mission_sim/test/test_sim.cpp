@@ -48,6 +48,56 @@ void test_action_is_idempotent()
   std::filesystem::remove(path, error);
 }
 
+void test_action_ids()
+{
+  const auto path = std::filesystem::temp_directory_path() / "mission_sim_action_ids.xml";
+  {
+    std::ofstream output(path);
+    output << R"xml(<root><BehaviorTree ID="MainTree"><Sequence>
+      <ExecuteAction capability="navigate"/>
+      <ExecuteAction capability="hold"/>
+      <ExecuteAction id="ExecuteAction" capability="land"/>
+    </Sequence></BehaviorTree></root>)xml";
+  }
+  mission_sim::SimExecutor executor;
+  mission_core::MissionTree tree(path.string());
+  mission_core::SafetySupervisor safety;
+  auto tick = [&](double at) {
+    auto world = world_at(at);
+    return tree.tick(world, executor.capabilities(world), {}, executor, safety);
+  };
+  const auto first = tick(0).runtime;
+  const auto second = tick(1).runtime;
+  const auto third = tick(2).runtime;
+  assert(first.active_capability == "navigate" && second.active_capability == "hold");
+  assert(first.active_action_id != second.active_action_id);
+  assert(third.active_action_id == "ExecuteAction" && third.active_capability == "land");
+  const auto last = executor.active_intent();
+  const auto result = tick(3);
+  assert(result.runtime.status == mission_core::MissionStatus::succeeded);
+  std::string reason;
+  assert(executor.submit(last, 4, reason) && executor.active_intent().action_id.empty());
+  auto conflicting = last;
+  conflicting.capability = "hold";
+  assert(!executor.submit(conflicting, 4, reason));
+  conflicting.mission_id = "another_mission";
+  assert(executor.submit(conflicting, 4, reason));
+  assert(executor.feedback(last.action_id).status == mission_core::ActionStatus::accepted);
+  for (const auto *id : {"a", ""}) {
+    std::ofstream output(path);
+    output << R"xml(<root><BehaviorTree ID="MainTree"><Sequence>
+      <ExecuteAction id="a" capability="wait"/>
+      <ExecuteAction id=")xml" << id << R"xml(" capability="hold"/>
+    </Sequence></BehaviorTree></root>)xml";
+    output.close();
+    bool rejected = false;
+    try {mission_core::MissionTree invalid(path.string());}
+    catch (const std::runtime_error &) {rejected = true;}
+    assert(rejected);
+  }
+  std::filesystem::remove(path);
+}
+
 void test_event_wait_and_capability_failure()
 {
   const auto path = std::filesystem::temp_directory_path() / "mission_sim_event.xml";
@@ -105,6 +155,7 @@ void test_safety_pauses_and_resumes()
 int main()
 {
   test_action_is_idempotent();
+  test_action_ids();
   test_event_wait_and_capability_failure();
   test_safety_pauses_and_resumes();
   std::cout << "mission_sim tests passed" << std::endl;
